@@ -1,0 +1,163 @@
+# Derleme bu AÇIK depoda çalışır: açık depolarda GitHub Actions dakikaları ve
+# depolama ücretsizdir. Kaynak kod gizli depodan (anot6003/pdf-soru-karistirici)
+# salt-okunur bir jetonla yalnızca derleme sunucusuna çekilir; bu depoya
+# yüklenmez, sadece kurulum dosyaları Releases sayfasına konur.
+#
+# Gerekli gizli değişken (Settings → Secrets and variables → Actions):
+#   PRIVATE_REPO_TOKEN : yalnızca pdf-soru-karistirici deposunda
+#                        "Contents: Read-only" izni olan fine-grained jeton.
+#
+# Not: Bu depo açık olduğu için derleme kayıtları (log) herkese görünür.
+# Bu yüzden testler sade çıktıyla çalıştırılır ve kaynak dosyalar listelenmez.
+
+name: Derle ve Yayınla (Windows & macOS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Yayınlanacak sürüm etiketi (örn. v0.2.1)"
+        required: true
+      source_ref:
+        description: "Gizli depoda derlenecek dal veya commit"
+        required: true
+        default: "main"
+
+permissions:
+  contents: write
+
+env:
+  PRIVATE_SOURCE_REPO: "anot6003/pdf-soru-karistirici"
+
+jobs:
+  build:
+    name: Build (${{ matrix.os_label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            os_label: macOS (Apple Silicon)
+            platform_flag: --mac
+          - os: windows-latest
+            os_label: Windows (x64)
+            platform_flag: --win
+
+    steps:
+      - name: Gizli kaynak kodu çek
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.PRIVATE_SOURCE_REPO }}
+          ref: ${{ inputs.source_ref }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          persist-credentials: false
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Python engine tests
+        run: pytest -q --no-header -p no:cacheprovider
+
+      - name: Build standalone PDF engine (PyInstaller)
+        run: python scripts/build-engine.py
+
+      - name: Generate application icon
+        run: python scripts/generate-icon.py
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Stamp release version & build date into package.json
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag_name }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const cleanVer = String(process.env.INPUT_TAG || "").replace(/^v/i, "").trim();
+            if (/^\d+\.\d+\.\d+/.test(cleanVer)) pkg.version = cleanVer;
+            pkg.releaseDate = new Date().toISOString().slice(0, 10);
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n", "utf8");
+            console.log("Stamped package.json:", pkg.version, pkg.releaseDate);
+          '
+
+      - name: Run license & ECDSA verification tests
+        run: node scripts/test-license.cjs
+
+      - name: Build frontend bundle
+        run: npm run build:web
+
+      - name: Package desktop installer (electron-builder)
+        run: npx electron-builder ${{ matrix.platform_flag }} --publish never
+
+      # Kurulum dosyaları yayın işine aktarılır; 1 gün sonra kendiliğinden silinir.
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.os }}
+          retention-days: 1
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/*.exe
+            !release/*.blockmap
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all built installers
+        uses: actions/download-artifact@v4
+        with:
+          path: all-installers
+          merge-multiple: true
+
+      - name: List release files
+        run: ls -lh all-installers/
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag_name }}
+          target_commitish: ${{ github.sha }}
+          name: "Soru Seçenek Değiştirici ${{ inputs.tag_name }}"
+          draft: false
+          prerelease: false
+          make_latest: true
+          body: |
+            ## Soru Seçenek Değiştirici — ${{ inputs.tag_name }}
+
+            %100 vektörel baskı kalitesini koruyarak sınav PDF'lerinden soru ve şık karıştıran, A/B/C/D kitapçıkları ve cevap anahtarları üreten masaüstü uygulaması.
+
+            ### İndirme ve Kurulum
+
+            **Windows (64-bit):**
+            - Kurulumlu sürüm: `*-win-x64-nsis.exe` dosyasını indirip kurun (Python kurulumu gerektirmez).
+            - Kurulumsuz taşınabilir sürüm: `*-win-x64-portable.exe` dosyasını doğrudan çalıştırın.
+            - *Windows SmartScreen uyarısı çıkarsa:* **Ek bilgi → Yine de çalıştır** seçeneğini kullanın.
+
+            **macOS (Apple Silicon / M1-M4):**
+            - `*-mac-arm64.dmg` dosyasını açıp uygulamayı **Applications (Uygulamalar)** klasörüne sürükleyin (Python kurulumu gerektirmez).
+            - *İlk açılışta imzasız uygulama uyarısı çıkarsa:* Uygulamaya **Sağ Tık → Aç** (veya Sistem Ayarları → Gizlilik ve Güvenlik → Yine de Aç) yolunu izleyin.
+
+            ---
+            *Aktivasyon: https://kocpit.com.tr/pdf-lisans/activate.php · Destek ve iletişim: kocpit0@gmail.com*
+          files: |
+            all-installers/*
