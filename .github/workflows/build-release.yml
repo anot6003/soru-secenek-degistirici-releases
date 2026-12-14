@@ -47,7 +47,7 @@ jobs:
 
     steps:
       - name: Gizli kaynak kodu çek
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: ${{ env.PRIVATE_SOURCE_REPO }}
           ref: ${{ inputs.source_ref }}
@@ -55,7 +55,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -74,7 +74,7 @@ jobs:
         run: python scripts/generate-icon.py
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22"
 
@@ -105,12 +105,14 @@ jobs:
       - name: Package desktop installer (electron-builder)
         run: npx electron-builder ${{ matrix.platform_flag }} --publish never
 
-      # Kurulum dosyaları yayın işine aktarılır; 1 gün sonra kendiliğinden silinir.
+      # Kurulum dosyaları yayın işine aktarılır; 3 gün sonra kendiliğinden silinir.
+      # macOS sunucusu bulunamazsa Actions sayfasındaki "Re-run failed jobs" ile
+      # yalnızca başarısız iş yeniden çalıştırılır; Windows paketi beklemede kalır.
       - name: Upload installer artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: installers-${{ matrix.os }}
-          retention-days: 1
+          retention-days: 3
           path: |
             release/*.dmg
             release/*.zip
@@ -124,7 +126,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download all built installers
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           path: all-installers
           merge-multiple: true
@@ -133,7 +135,7 @@ jobs:
         run: ls -lh all-installers/
 
       - name: Create Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ inputs.tag_name }}
           target_commitish: ${{ github.sha }}
